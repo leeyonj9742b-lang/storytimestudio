@@ -1,0 +1,6 @@
+{
+  "name": "Storytime Shorts Studio",
+  "description": "An all-in-one 9:16 vertical 2D flat-vector storytime animation studio with AI script auto-editing, expressive female voiceovers, multi-character puppet rigging, and MP4 export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
