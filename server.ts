@@ -172,6 +172,17 @@ ${scriptText}`;
   }
 });
 
+const MAX_VOICE_CACHE = 60;
+const voiceResponseCache = new Map<string, { data: string; mimeType: string; voice: string }>();
+
+function isRateLimitError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: number; statusCode?: number; code?: string; message?: string };
+  if (e.status === 429 || e.statusCode === 429 || e.code === 'too_many_requests') return true;
+  const msg = typeof e.message === 'string' ? e.message : '';
+  return /429|rate limit|too_many_requests|quota/i.test(msg);
+}
+
 app.post('/api/voice/generate', async (req, res) => {
   try {
     const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
@@ -198,8 +209,17 @@ app.post('/api/voice/generate', async (req, res) => {
       rawDirection ||
       `Speak in a lively, cheerful, relatable young woman's voice with a ${rawTone} delivery. Sound naturally excited on exclamation marks (!), soft and vulnerable on sad lines, and dramatic on plot twists or reveals.`;
 
-    const requestPayload = (modelName: string) => ({
-      model: modelName,
+    const cacheKey = `${voice}::${baseDirection}::${text}`;
+    const cached = voiceResponseCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    // Use gemini-3.8-flash-lite-tts as the primary model for single-speaker narration
+    // (lower latency and much higher quota than gemini-3.8-flash-tts, which is limited to 10/day on Free Tier).
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
       input: [
         {
           type: 'text' as const,
@@ -224,28 +244,36 @@ app.post('/api/voice/generate', async (req, res) => {
       store: false,
     });
 
-    let interaction;
-    try {
-      // Flagship expressive voice acting model
-      interaction = await audioAi.interactions.create(requestPayload('gemini-3.8-flash-tts'));
-    } catch (primaryErr) {
-      console.warn('[voice/generate] primary model failed, trying flash-lite-tts:', primaryErr);
-      interaction = await audioAi.interactions.create(requestPayload('gemini-3.8-flash-lite-tts'));
-    }
-
     const audio = interaction.output_audio;
     if (!audio?.data) {
       throw new Error('No audio data returned by voice model.');
     }
 
-    res.json({
+    const payload = {
       data: audio.data,
       mimeType: audio.mime_type || 'audio/wav',
       voice,
-    });
+    };
+
+    if (voiceResponseCache.size >= MAX_VOICE_CACHE) {
+      const oldestKey = voiceResponseCache.keys().next().value;
+      if (oldestKey) voiceResponseCache.delete(oldestKey);
+    }
+    voiceResponseCache.set(cacheKey, payload);
+
+    res.json(payload);
   } catch (err: unknown) {
+    if (isRateLimitError(err)) {
+      const rawMsg = err instanceof Error ? err.message : 'Rate limit exceeded.';
+      console.warn('[voice/generate] rate limit reached:', rawMsg);
+      res.status(429).json({
+        error:
+          'Voice generation rate limit reached right now. Please wait a moment and try again, or export Video Only / Play Fullscreen.',
+      });
+      return;
+    }
     const message = err instanceof Error ? err.message : 'Voice generation failed.';
-    console.error('[voice/generate error]', err);
+    console.error('[voice/generate error]', message);
     res.status(502).json({ error: message });
   }
 });

@@ -21,6 +21,7 @@ export const CANVAS_H = 1920;
 export const OUTLINE = '#3D281E';
 export const STORAGE_PROJECT_KEY = 'storytime_studio_project_v1';
 export const STORAGE_PREFS_KEY = 'storytime_studio_prefs_v1';
+export const STORAGE_API_KEY = 'storytime_gemini_api_key_v1';
 
 export const DEFAULT_PREFS: StudioPreferences = {
   voice: 'Zephyr',

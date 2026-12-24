@@ -33,6 +33,22 @@ function roundRectPath(
   c.roundRect(x, y, w, h, r);
 }
 
+/** Adds a closed rotated ellipse subpath with exact start point so Canvas never draws a stray connecting segment. */
+function addClosedEllipseSubpath(
+  c: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  rot = 0
+) {
+  const sx = cx + rx * Math.cos(rot);
+  const sy = cy + rx * Math.sin(rot);
+  c.moveTo(sx, sy);
+  c.ellipse(cx, cy, rx, ry, rot, 0, Math.PI * 2);
+  c.closePath();
+}
+
 function drawTaperedLimb(
   c: CanvasRenderingContext2D,
   x1: number,
@@ -193,7 +209,11 @@ function drawBackground(c: CanvasRenderingContext2D, bg: BackgroundId, t: number
     c.fillStyle = 'rgba(255,255,255,0.88)';
     c.beginPath();
     c.ellipse(210, 495, 56, 26, 0, 0, Math.PI * 2);
+    c.fill();
+    c.beginPath();
     c.ellipse(245, 480, 42, 24, 0, 0, Math.PI * 2);
+    c.fill();
+    c.beginPath();
     c.ellipse(365, 565, 52, 22, 0, 0, Math.PI * 2);
     c.fill();
     c.strokeStyle = '#FFF9FA';
@@ -664,6 +684,7 @@ function drawCharacter(
   c.fillStyle = skinColor;
   c.fill();
   c.save();
+  buildNeckPath();
   c.clip();
   c.fillStyle = profile.skinShade;
   c.beginPath();
@@ -674,14 +695,11 @@ function drawCharacter(
   c.closePath();
   c.fill();
   c.restore();
+  buildNeckPath();
   c.lineWidth = 5.5;
   c.strokeStyle = OUTLINE;
+  c.lineJoin = 'round';
   c.lineCap = 'round';
-  c.beginPath();
-  c.moveTo(-neckW, -575);
-  c.quadraticCurveTo(-neckW - 2, -530, -neckW - 9, -498);
-  c.moveTo(neckW, -575);
-  c.quadraticCurveTo(neckW + 2, -530, neckW + 9, -498);
   c.stroke();
   c.restore();
 
@@ -695,6 +713,7 @@ function drawCharacter(
     c.save();
     c.beginPath();
     c.ellipse(ex, 16, 17, 26, sign * 0.14, 0, Math.PI * 2);
+    c.closePath();
     c.fillStyle = skinColor;
     c.fill();
     c.save();
@@ -702,14 +721,18 @@ function drawCharacter(
     c.strokeStyle = profile.skinShade;
     c.lineWidth = 3.5;
     c.lineCap = 'round';
+    c.lineJoin = 'round';
     c.beginPath();
     c.arc(ex - sign * 3, 16, 9, Math.PI * 0.35, Math.PI * 1.35);
     c.stroke();
     c.restore();
     c.lineWidth = 5;
     c.strokeStyle = OUTLINE;
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
     c.beginPath();
     c.ellipse(ex, 16, 17, 26, sign * 0.14, 0, Math.PI * 2);
+    c.closePath();
     c.stroke();
 
     // Earrings for Maya / Zoe / Lara Glow-Up Dress
@@ -718,6 +741,7 @@ function drawCharacter(
       c.lineWidth = 4;
       c.beginPath();
       c.arc(ex + sign * 2, 46, ch.charId === 'maya' ? 10 : 6.5, 0, Math.PI * 2);
+      c.closePath();
       c.stroke();
     }
     c.restore();
@@ -790,6 +814,7 @@ function drawCharacter(
   c.lineWidth = 5.5;
   c.strokeStyle = OUTLINE;
   c.lineJoin = 'round';
+  c.lineCap = 'round';
   c.stroke();
 
   // Ambient sparkles intentionally float around the face
@@ -943,6 +968,7 @@ function drawWebtoonLegs(
     c.strokeStyle = OUTLINE;
     c.lineWidth = 5.5;
     c.lineJoin = 'round';
+    c.lineCap = 'round';
     c.stroke();
   } else {
     const lw1 = isMasc ? 34 : 30;
@@ -1178,9 +1204,12 @@ function drawWebtoonTorso(
   c.strokeStyle = OUTLINE;
   c.lineWidth = 5.5;
   c.lineJoin = 'round';
+  c.lineCap = 'round';
   c.stroke();
 
   // Exterior collars sitting cleanly along the neckline seam
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
   if (outfit === 'hoodie') {
     c.fillStyle = '#8E97A3';
     c.beginPath();
@@ -1195,6 +1224,7 @@ function drawWebtoonTorso(
     c.fillStyle = '#ECE0D0';
     c.beginPath();
     c.ellipse(0, -498, 45, 16, 0, 0, Math.PI * 2);
+    c.closePath();
     c.fill();
     c.stroke();
   }
@@ -1228,25 +1258,36 @@ function drawWebtoonArm(
   drawTaperedLimb(c, sx, sy, ex, ey, 25, 20, sleeveCol, sleeveShade, OUTLINE, 5.5);
   drawTaperedLimb(c, ex, ey, hx, hy, 18, 14, skinCol, skinShade, OUTLINE, 5);
 
-  // Sleek contoured Webtoon hand with curved thumb
+  // Single closed smooth palm + thumb silhouette (zero overlapping strokes or stray lines)
   c.save();
   c.translate(hx, hy);
   c.rotate(rad2 - Math.PI / 2);
+  const ts = -sideSign;
+  const buildHandPath = () => {
+    c.beginPath();
+    c.moveTo(-11, -7);
+    c.quadraticCurveTo(ts * 22, -4, ts * 21, 9);
+    c.quadraticCurveTo(ts * 19, 16, ts * 12, 14);
+    c.quadraticCurveTo(ts * 14, 23, ts * 9, 27);
+    c.quadraticCurveTo(0, 34, -ts * 10, 27);
+    c.quadraticCurveTo(-ts * 16, 12, -ts * 12, -7);
+    c.closePath();
+  };
+  buildHandPath();
   c.fillStyle = skinCol;
+  c.fill();
+  c.save();
+  buildHandPath();
+  c.clip();
+  c.fillStyle = skinShade;
+  c.globalAlpha = 0.2;
+  c.fillRect(-20, 14, 40, 22);
+  c.restore();
+  buildHandPath();
   c.strokeStyle = OUTLINE;
-  c.lineWidth = 4.8;
-  c.beginPath();
-  c.moveTo(-11, -6);
-  c.quadraticCurveTo(-17, 10, -10, 26);
-  c.quadraticCurveTo(0, 34, 10, 26);
-  c.quadraticCurveTo(17, 10, 12, -6);
-  c.closePath();
-  c.fill();
-  c.stroke();
-  // Thumb
-  c.beginPath();
-  c.ellipse(-sideSign * 13, 2, 7.5, 13, sideSign * -0.42, 0, Math.PI * 2);
-  c.fill();
+  c.lineWidth = 4.5;
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
   c.stroke();
   c.restore();
 
@@ -1294,30 +1335,40 @@ function drawWebtoonHairBack(
 
   if (charId === 'lara') {
     if (outfit === 'hoodie') {
-      // Clean merged messy high bun + soft side loop (no internal overlapping lines or stray wisps)
-      const drawBun = () => {
+      // Single clean closed messy high bun silhouette (clip interior highlight before stroking border once)
+      const buildBunPath = () => {
         c.beginPath();
-        c.ellipse(0, -844, 58, 48, -0.08, 0, Math.PI * 2);
-        c.moveTo(62, -856);
-        c.ellipse(34, -856, 28, 22, 0.36, 0, Math.PI * 2);
+        c.moveTo(-44, -804);
+        c.bezierCurveTo(-68, -826, -62, -878, -14, -892);
+        c.quadraticCurveTo(12, -899, 28, -880);
+        c.bezierCurveTo(64, -878, 70, -834, 44, -804);
+        c.closePath();
       };
-      drawMergedShapeGroup(c, drawBun, profile.hair, 5.5);
+      buildBunPath();
+      c.fillStyle = profile.hair;
+      c.fill();
 
-      // Clipped soft highlight inside bun
       c.save();
-      c.beginPath();
-      c.ellipse(0, -844, 56, 46, -0.08, 0, Math.PI * 2);
+      buildBunPath();
       c.clip();
       c.fillStyle = profile.hairHi;
       c.globalAlpha = 0.28;
       c.beginPath();
-      c.ellipse(-10, -874, 42, 16, -0.15, 0, Math.PI * 2);
+      c.ellipse(-8, -872, 42, 16, -0.14, 0, Math.PI * 2);
+      c.closePath();
       c.fill();
       c.restore();
 
+      buildBunPath();
+      c.strokeStyle = OUTLINE;
+      c.lineWidth = 5.5;
+      c.lineJoin = 'round';
+      c.lineCap = 'round';
+      c.stroke();
+
       // Plush scrunchie band
       c.fillStyle = '#D97D6E';
-      roundRectPath(c, -40, -806, 80, 22, 11);
+      roundRectPath(c, -40, -808, 80, 22, 11);
       c.fill();
       c.stroke();
     } else {
@@ -1354,10 +1405,9 @@ function drawWebtoonHairBack(
     ];
     const drawMayaMass = () => {
       c.beginPath();
-      c.ellipse(0, -708, 126, 124, 0, 0, Math.PI * 2);
+      addClosedEllipseSubpath(c, 0, -708, 126, 124, 0);
       curls.forEach(([cx, cy, r]) => {
-        c.moveTo(cx + r, cy);
-        c.arc(cx, cy, r, 0, Math.PI * 2);
+        addClosedEllipseSubpath(c, cx, cy, r, r, 0);
       });
     };
     drawMergedShapeGroup(c, drawMayaMass, profile.hair, 5.5);
@@ -1370,6 +1420,7 @@ function drawWebtoonHairBack(
     c.globalAlpha = 0.24;
     c.beginPath();
     c.ellipse(158, -600, 22, 95, -0.1, 0, Math.PI * 2);
+    c.closePath();
     c.fill();
     c.restore();
 
@@ -1377,6 +1428,7 @@ function drawWebtoonHairBack(
     c.fillStyle = '#7FA38D';
     c.beginPath();
     c.ellipse(106, -706, 16, 26, 0.28, 0, Math.PI * 2);
+    c.closePath();
     c.fill();
     c.stroke();
   } else if (charId === 'chloe') {
@@ -1558,6 +1610,7 @@ function drawWebtoonHairFront(
   c.strokeStyle = OUTLINE;
   c.lineWidth = 5.5;
   c.lineJoin = 'round';
+  c.lineCap = 'round';
   c.stroke();
 
   // Dainty hair clip for Chloe positioned cleanly on her left wave
@@ -1582,6 +1635,8 @@ function drawGradCapOnHead(c: CanvasRenderingContext2D) {
   c.fillStyle = '#2E3148';
   c.strokeStyle = OUTLINE;
   c.lineWidth = 5.5;
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
   roundRectPath(c, -82, -176, 164, 48, 8);
   c.fill();
   c.stroke();
@@ -1594,12 +1649,21 @@ function drawGradCapOnHead(c: CanvasRenderingContext2D) {
   c.fill();
   c.stroke();
   c.strokeStyle = '#F2CE7E';
-  c.lineWidth = 7;
+  c.lineWidth = 6.5;
   c.beginPath();
   c.moveTo(0, -166);
-  c.lineTo(120, -148);
-  c.lineTo(124, -76);
+  c.lineTo(118, -148);
+  c.lineTo(122, -82);
   c.stroke();
+  c.fillStyle = '#F2CE7E';
+  c.beginPath();
+  c.arc(0, -166, 7.5, 0, Math.PI * 2);
+  c.closePath();
+  c.fill();
+  c.beginPath();
+  c.arc(122, -80, 9, 0, Math.PI * 2);
+  c.closePath();
+  c.fill();
   c.restore();
 }
 
@@ -1671,7 +1735,11 @@ function drawFacialOverlay(c: CanvasRenderingContext2D, overlay: FacialOverlayId
     c.fillStyle = '#FAD7BC';
     c.beginPath();
     c.ellipse(-44, -12, 28, 20, 0, 0, Math.PI * 2);
+    c.fill();
+    c.beginPath();
     c.ellipse(44, -12, 28, 20, 0, 0, Math.PI * 2);
+    c.fill();
+    c.beginPath();
     c.ellipse(0, 66, 30, 16, 0, 0, Math.PI * 2);
     c.fill();
   } else if (overlay === 'eyePatches') {
@@ -1736,31 +1804,15 @@ function drawWebtoonExpression(
     if (blink || expr === 'happy') {
       c.lineWidth = isMasc ? 6 : 7;
       c.beginPath();
-      c.moveTo(ex - 25, -4);
-      c.quadraticCurveTo(ex, -24, ex + 25, -4);
+      c.moveTo(ex - 24, -4);
+      c.quadraticCurveTo(ex, -23, ex + 24, -4);
       c.stroke();
-      // Outer lash tick
-      if (!isMasc) {
-        c.lineWidth = 4.5;
-        c.beginPath();
-        c.moveTo(ex + side * 22, -6);
-        c.lineTo(ex + side * 30, -13);
-        c.stroke();
-      }
       return;
     }
 
     c.save();
     c.translate(ex, -10);
     const eh = (isMasc ? 18 : 22) * openFactor;
-
-    // Eyelid crease line
-    c.strokeStyle = profile.skinShade;
-    c.lineWidth = 3;
-    c.beginPath();
-    c.moveTo(-22, -eh - 6);
-    c.quadraticCurveTo(0, -eh - 13, 22, -eh - 5);
-    c.stroke();
 
     // Almond sclera shape
     c.beginPath();
@@ -1810,27 +1862,12 @@ function drawWebtoonExpression(
     }
     c.restore();
 
-    // Thick tapered upper lash line with subtle wing
+    // Clean closed upper lash curve strictly matched to sclera width
     c.strokeStyle = OUTLINE;
-    c.lineWidth = isMasc ? 6 : 8;
+    c.lineWidth = isMasc ? 6 : 7.5;
     c.beginPath();
     c.moveTo(-26, 2);
-    c.quadraticCurveTo(0, expr === 'suspicious' ? -10 : -eh - 4, 27, 1);
-    c.stroke();
-    if (!isMasc) {
-      c.lineWidth = 4.5;
-      c.beginPath();
-      c.moveTo(side * 24, 0);
-      c.lineTo(side * 32, -6);
-      c.stroke();
-    }
-
-    // Delicate lower lash curve
-    c.lineWidth = 2.8;
-    c.strokeStyle = 'rgba(61, 40, 30, 0.55)';
-    c.beginPath();
-    c.moveTo(-16, eh - 1);
-    c.quadraticCurveTo(0, eh + 3, 16, eh - 1);
+    c.quadraticCurveTo(0, expr === 'suspicious' ? -10 : -eh - 4, 26, 1);
     c.stroke();
 
     c.restore();
@@ -1898,10 +1935,12 @@ function drawWebtoonExpression(
     c.moveTo(66, -34);
     c.lineTo(22, -52);
     c.stroke();
-    // Translucent teardrop
+    // Translucent teardrops drawn separately so no bar connects them
     c.fillStyle = 'rgba(135, 212, 232, 0.85)';
     c.beginPath();
     c.ellipse(-50, 28, 6.5, 13, 0, 0, Math.PI * 2);
+    c.fill();
+    c.beginPath();
     c.ellipse(50, 28, 6.5, 13, 0, 0, Math.PI * 2);
     c.fill();
   } else {
@@ -1933,6 +1972,8 @@ function drawWebtoonExpression(
   if (profile.glasses) {
     c.lineWidth = 5.5;
     c.strokeStyle = '#332C28';
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
     roundRectPath(c, -78, -36, 66, 48, 12);
     c.stroke();
     roundRectPath(c, 12, -36, 66, 48, 12);
@@ -1947,10 +1988,13 @@ function drawWebtoonExpression(
   const talkOpen = isSpeaking ? (Math.sin(t * 17) * 0.5 + 0.5) * 11 : 0;
   c.strokeStyle = OUTLINE;
   c.lineWidth = 4.8;
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
   if (talkOpen > 3 && expr !== 'shocked') {
     const buildTalkMouth = () => {
       c.beginPath();
       c.ellipse(0, 62, 20, 5.5 + talkOpen, 0, 0, Math.PI * 2);
+      c.closePath();
     };
     buildTalkMouth();
     c.fillStyle = '#C96F76';
@@ -1985,6 +2029,7 @@ function drawWebtoonExpression(
     c.fillStyle = '#B85460';
     c.beginPath();
     c.ellipse(0, 65, 16, 22 + talkOpen * 0.35, 0, 0, Math.PI * 2);
+    c.closePath();
     c.fill();
     c.stroke();
   } else if (expr === 'sad') {
@@ -2034,6 +2079,7 @@ function drawProp(
   c.lineWidth = 5;
   c.strokeStyle = OUTLINE;
   c.lineJoin = 'round';
+  c.lineCap = 'round';
 
   switch (propId) {
     case 'cleanser':
@@ -2211,6 +2257,9 @@ function drawProp(
       c.fillStyle = '#F2CE7E';
       c.beginPath();
       c.arc(-10, -34, 14, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.beginPath();
       c.arc(10, -34, 14, 0, Math.PI * 2);
       c.fill();
       c.stroke();
@@ -2414,7 +2463,11 @@ function drawMiniPortrait(
 
   c.translate(cx, cy + 16);
   c.scale(0.56, 0.56);
+  // drawWebtoonHairBack expects body coordinates where head center sits at y = -688
+  c.save();
+  c.translate(0, 688);
   drawWebtoonHairBack(c, cid, cid === 'lara' ? 'sweater' : 'default', p);
+  c.restore();
   drawHeadSilhouettePath(c, isMasc);
   c.fillStyle = p.skin;
   c.fill();
@@ -2430,6 +2483,8 @@ function drawMiniPortrait(
   drawHeadSilhouettePath(c, isMasc);
   c.lineWidth = 6;
   c.strokeStyle = OUTLINE;
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
   c.stroke();
   drawWebtoonExpression(c, 'smirk', p, p.skin, false, false, 0, isMasc);
   drawWebtoonHairFront(c, cid, 'default', p);

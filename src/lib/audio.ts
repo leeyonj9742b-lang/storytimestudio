@@ -36,6 +36,13 @@ export function stopAllAudio(): void {
     }
     currentSourceNode = null;
   }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore speechSynthesis cancel errors
+    }
+  }
 }
 
 export function getToneForSlide(slide: StorySlide): string {
@@ -204,12 +211,79 @@ export async function ensureSlideAudioBuffer(slide: StorySlide): Promise<AudioBu
   return null;
 }
 
-export async function playCachedSlideAudio(slide: StorySlide, isMuted: boolean): Promise<boolean> {
+function pickFemaleVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+
+  const preferred = [
+    /samantha/i,
+    /aria/i,
+    /jenny/i,
+    /ava/i,
+    /google us english/i,
+    /zira/i,
+    /karen/i,
+    /victoria/i,
+    /moira/i,
+    /tessa/i,
+    /female/i,
+  ];
+  const enVoices = voices.filter((v) => /^en/i.test(v.lang));
+  const pool = enVoices.length ? enVoices : voices;
+
+  for (const pat of preferred) {
+    const match = pool.find((v) => pat.test(v.name));
+    if (match) return match;
+  }
+  return pool[0] || null;
+}
+
+export function speakWithBrowserFallback(slide: StorySlide, isMuted: boolean): boolean {
+  if (isMuted || !slide.dialogue.trim()) return false;
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(slide.dialogue.trim());
+    const voice = pickFemaleVoice();
+    if (voice) utter.voice = voice;
+    utter.lang = 'en-US';
+
+    const expr = slide.characters[0]?.expression;
+    if (expr === 'shocked' || slide.emotion === 'excited' || slide.emotion === 'shocked') {
+      utter.pitch = 1.16;
+      utter.rate = 1.08;
+    } else if (expr === 'sad' || slide.emotion === 'sad') {
+      utter.pitch = 0.96;
+      utter.rate = 0.92;
+    } else if (expr === 'smirk' || slide.emotion === 'confident') {
+      utter.pitch = 1.04;
+      utter.rate = 1.0;
+    } else {
+      utter.pitch = 1.1;
+      utter.rate = 1.04;
+    }
+
+    window.speechSynthesis.speak(utter);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function playCachedSlideAudio(
+  slide: StorySlide,
+  isMuted: boolean,
+  allowBrowserFallback = true
+): Promise<boolean> {
   if (isMuted) return false;
   stopAllAudio();
 
   const buf = await ensureSlideAudioBuffer(slide);
-  if (!buf) return false;
+  if (!buf) {
+    return allowBrowserFallback ? speakWithBrowserFallback(slide, false) : false;
+  }
 
   const actx = getAudioCtx();
   const src = actx.createBufferSource();

@@ -34,7 +34,6 @@ import {
   computeVoiceCacheKey,
   copyCachedVoiceClip,
   decodeBase64Audio,
-  getToneForSlide,
   hasValidCachedVoice,
   playCachedSlideAudio,
   playSfx,
@@ -42,6 +41,12 @@ import {
   storeCachedVoiceClip,
 } from './lib/audio';
 import { exportEpisodeToMp4 } from './lib/exporter';
+import {
+  generateVoiceWithGeminiDirect,
+  getStoredGeminiApiKey,
+  parseScriptWithGeminiDirect,
+  setStoredGeminiApiKey,
+} from './lib/geminiClient';
 import {
   normalizeParsedSlide,
   parseScriptLocally,
@@ -94,7 +99,8 @@ export default function App() {
   const [currentIdx, setCurrentIdx] = useState(0);
   const [activeCharIdx, setActiveCharIdx] = useState(0);
   const [prefs, setPrefs] = useState<StudioPreferences>(loadInitialPrefs);
-  const [aiConfigured, setAiConfigured] = useState(false);
+  const [geminiApiKey, setGeminiApiKey] = useState<string>(getStoredGeminiApiKey);
+  const aiConfigured = geminiApiKey.trim().length > 0;
 
   const [cleanMode, setCleanMode] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -144,6 +150,7 @@ export default function App() {
   const playSlideStartRef = useRef(0);
   const fxPreviewStartRef = useRef(-999);
   const exportCancelledRef = useRef(false);
+  const voiceRateLimitedUntilRef = useRef(0);
   const dragRef = useRef<{ idx: number; offsetX: number }>({ idx: -1, offsetX: 0 });
 
   slidesRef.current = slides;
@@ -161,15 +168,10 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  useEffect(() => {
-    fetch('/api/health')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data && typeof data.aiConfigured === 'boolean') {
-          setAiConfigured(data.aiConfigured);
-        }
-      })
-      .catch(() => setAiConfigured(false));
+  const handleChangeApiKey = useCallback((nextKey: string) => {
+    setGeminiApiKey(nextKey);
+    setStoredGeminiApiKey(nextKey);
+    voiceRateLimitedUntilRef.current = 0;
   }, []);
 
   useEffect(() => {
@@ -224,41 +226,40 @@ export default function App() {
         return s;
       }
 
-      if (!aiConfiguredRef.current) {
+      const key = geminiApiKey.trim();
+      if (!key) {
         if (!opts.silent) {
-          showToast('AI voiceover is not configured on this server (check Settings > Secrets).');
+          showToast('Paste your Gemini API key in Settings (gear icon) for AI voice.');
+          setSettingsOpen(true);
+        }
+        return null;
+      }
+
+      if (Date.now() < voiceRateLimitedUntilRef.current) {
+        if (!opts.silent) {
+          showToast('Voice rate limit reached — using browser female voice fallback.');
         }
         return null;
       }
 
       try {
-        const tone = getToneForSlide(s);
         const actingDirection = buildActingDirection(s);
-        const resp = await fetch('/api/voice/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: s.dialogue,
-            tone,
-            actingDirection,
-            voice,
-          }),
+        const result = await generateVoiceWithGeminiDirect({
+          text: s.dialogue,
+          actingDirection,
+          voice,
+          apiKey: key,
         });
-        const data = await resp.json();
-        if (!resp.ok || !data?.data) {
-          throw new Error(data?.error || 'Could not generate AI voiceover.');
-        }
 
-        const mimeType = data.mimeType || 'audio/wav';
-        const decoded = await decodeBase64Audio(data.data, mimeType);
-        storeCachedVoiceClip(s.id, cacheKey, data.data, mimeType, decoded);
+        const decoded = await decodeBase64Audio(result.data, result.mimeType);
+        storeCachedVoiceClip(s.id, cacheKey, result.data, result.mimeType, decoded);
         const syncedDur = Number(Math.max(1.8, decoded.duration + 0.35).toFixed(2));
 
         const updated: StorySlide = {
           ...s,
           audioSource: 'gemini',
-          audioBase64: data.data,
-          audioMimeType: mimeType,
+          audioBase64: result.data,
+          audioMimeType: result.mimeType,
           audioCacheKey: cacheKey,
           duration: syncedDur,
         };
@@ -267,15 +268,23 @@ export default function App() {
         if (!opts.silent) showToast(`Expressive AI voice cached (${syncedDur}s)`);
         return updated;
       } catch (err) {
-        console.error('AI voice generation error:', err);
+        const status = (err as { status?: number })?.status;
+        const msg = err instanceof Error ? err.message : 'AI voice generation failed.';
+        if (status === 429 || /429|rate limit|quota/i.test(msg)) {
+          voiceRateLimitedUntilRef.current = Date.now() + 30_000;
+          if (!opts.silent) {
+            showToast('Gemini voice rate limit reached — using browser female voice fallback.');
+          }
+          return null;
+        }
+        console.warn('Direct Gemini voice fallback:', msg);
         if (!opts.silent) {
-          const msg = err instanceof Error ? err.message : 'AI voice generation failed.';
-          showToast(msg);
+          showToast('Gemini audio unavailable — using female browser voice fallback.');
         }
         return null;
       }
     },
-    [showToast]
+    [geminiApiKey, showToast]
   );
 
   // Keyboard shortcuts
@@ -713,12 +722,13 @@ export default function App() {
     stopPlayback();
 
     // Pre-cache any missing AI voice clips before playing the full episode smoothly
-    if (!prefs.soundMuted && aiConfigured) {
+    if (!prefs.soundMuted && aiConfigured && Date.now() >= voiceRateLimitedUntilRef.current) {
       const missing = slides.some((s) => !hasValidCachedVoice(s, prefs.voice) && s.dialogue.trim());
       if (missing) {
         setIsBatchGenerating(true);
         showToast('Preparing expressive AI voices for episode...');
         for (let i = 0; i < slides.length; i++) {
+          if (Date.now() < voiceRateLimitedUntilRef.current) break;
           if (!hasValidCachedVoice(slidesRef.current[i], prefsRef.current.voice)) {
             await ensureVoiceForSlide(i, { silent: true });
           }
@@ -751,24 +761,40 @@ export default function App() {
   };
 
   const handleGenerateAllVoices = async () => {
-    if (!aiConfigured) {
-      showToast('AI voiceover is not configured on this server.');
+    if (!geminiApiKey.trim()) {
+      showToast('Paste your Gemini API key in Settings to generate AI voices.');
+      setSettingsOpen(true);
+      return;
+    }
+    const missingCount = slides.filter(
+      (s) => !hasValidCachedVoice(s, prefs.voice) && s.dialogue.trim()
+    ).length;
+    if (missingCount === 0) {
+      showToast('All slide voices are already cached.');
       return;
     }
     setIsBatchGenerating(true);
     let generatedCount = 0;
+    let failedCount = 0;
     for (let i = 0; i < slides.length; i++) {
-      if (!hasValidCachedVoice(slidesRef.current[i], prefsRef.current.voice)) {
+      if (Date.now() < voiceRateLimitedUntilRef.current) break;
+      const sl = slidesRef.current[i];
+      if (sl && !hasValidCachedVoice(sl, prefsRef.current.voice) && sl.dialogue.trim()) {
         const res = await ensureVoiceForSlide(i, { silent: true });
         if (res) generatedCount++;
+        else failedCount++;
       }
     }
     setIsBatchGenerating(false);
-    showToast(
-      generatedCount > 0
-        ? `Generated & cached ${generatedCount} new AI voice ${generatedCount === 1 ? 'clip' : 'clips'}.`
-        : 'All slide voices are already cached.'
-    );
+    if (Date.now() >= voiceRateLimitedUntilRef.current) {
+      showToast(
+        generatedCount > 0
+          ? `Generated & cached ${generatedCount} new AI voice ${generatedCount === 1 ? 'clip' : 'clips'}.`
+          : failedCount > 0
+            ? 'Gemini voice unavailable — female browser voice fallback ready.'
+            : 'All slide voices are already cached.'
+      );
+    }
   };
 
   /* --- AI Auto-Edit from Script --- */
@@ -784,22 +810,14 @@ export default function App() {
 
     try {
       let nextSlides: StorySlide[] = [];
-      if (prefs.parserMode === 'ai' && aiConfigured) {
+      const key = geminiApiKey.trim();
+      if (prefs.parserMode === 'ai' && key) {
         try {
-          const resp = await fetch('/api/script/parse', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ script: trimmed }),
-          });
-          const data = await resp.json();
-          if (resp.ok && Array.isArray(data?.slides) && data.slides.length > 0) {
-            nextSlides = data.slides.map((item: ParsedSlideInput, i: number) => ({
-              ...normalizeParsedSlide(item, i),
-              captionStyle: prefs.defaultCaptionStyle,
-            }));
-          } else {
-            throw new Error(data?.error || 'AI parser returned no slides');
-          }
+          const parsed = await parseScriptWithGeminiDirect(trimmed, key);
+          nextSlides = parsed.map((item: ParsedSlideInput, i: number) => ({
+            ...normalizeParsedSlide(item, i),
+            captionStyle: prefs.defaultCaptionStyle,
+          }));
         } catch (err) {
           console.warn('Falling back to local parser:', err);
           setParseStatus('Using local parser fallback...');
@@ -809,6 +827,9 @@ export default function App() {
           }));
         }
       } else {
+        if (prefs.parserMode === 'ai' && !key) {
+          showToast('No Gemini API key set — parsed locally. Add one in Settings anytime.');
+        }
         nextSlides = parseScriptLocally(trimmed).map((s) => ({
           ...s,
           captionStyle: prefs.defaultCaptionStyle,
@@ -852,13 +873,14 @@ export default function App() {
     setCurrentIdx(0);
     currentIdxRef.current = 0;
 
-    if (!prefsRef.current.soundMuted && aiConfiguredRef.current) {
+    if (!prefsRef.current.soundMuted && aiConfiguredRef.current && Date.now() >= voiceRateLimitedUntilRef.current) {
       const missing = slidesRef.current.some(
         (s) => !hasValidCachedVoice(s, prefsRef.current.voice) && s.dialogue.trim()
       );
       if (missing) {
         setIsBatchGenerating(true);
         for (let i = 0; i < slidesRef.current.length; i++) {
+          if (Date.now() < voiceRateLimitedUntilRef.current) break;
           if (!hasValidCachedVoice(slidesRef.current[i], prefsRef.current.voice)) {
             await ensureVoiceForSlide(i, { silent: true });
           }
@@ -1260,7 +1282,8 @@ export default function App() {
       {/* Modals */}
       <SettingsModal
         open={settingsOpen}
-        aiConfigured={aiConfigured}
+        apiKey={geminiApiKey}
+        onChangeApiKey={handleChangeApiKey}
         prefs={prefs}
         onChangePrefs={setPrefs}
         onResetEpisode={handleResetEpisode}
